@@ -381,14 +381,18 @@ mod tests {
     fn budget_tracks_solves_and_waits() {
         let policy = CaptchaRetryPolicy::for_community(3, Duration::from_secs(3));
         let mut budget = CaptchaAttemptBudget::new();
+
+        // 求解额度：3 轮为上限。
         assert!(budget.can_solve(policy));
         budget.solves_used = 3;
         assert!(!budget.can_solve(policy));
-        // 3 次求解最多等待 2 次共 6 秒。
-        budget.waited = Duration::from_secs(6);
-        assert!(budget.can_wait(policy));
-        budget.waited = Duration::from_secs(9);
-        assert!(!budget.can_wait(policy));
+
+        // 等待预算：3 轮最多等待 2 次共 6 秒；判据是「已等待 + 本次间隔」不超过上限。
+        let mut waits = CaptchaAttemptBudget::new();
+        waits.waited = Duration::from_secs(3);
+        assert!(waits.can_wait(policy), "已等待 3 秒时还能再等一次");
+        waits.waited = Duration::from_secs(6);
+        assert!(!waits.can_wait(policy), "已等待 6 秒时再等会超出预算");
     }
 
     #[test]
