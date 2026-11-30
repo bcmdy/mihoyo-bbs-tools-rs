@@ -6,7 +6,7 @@ use crate::{
         BbsClient, BbsError, CoinSummary, ForumSignRequest, ForumSignState, ForumSpec, MissionKind,
         PostRef, forum_by_id,
     },
-    captcha::{CaptchaClient, CaptchaRetryDecision},
+    captcha::CaptchaClient,
     config::{AccountConfig, BbsTaskConfig, Config},
     http::HttpClient,
     signing::{DsSigner, SystemClock, ThreadRandom},
@@ -15,6 +15,10 @@ use crate::{
 use super::{
     CoinDetails, CredentialPersistence, RecordDetails, RecordKind, RunReport, TaskId, TaskOutcome,
     TaskRecord,
+    captcha_retry::{
+        CaptchaAttemptBudget, CaptchaChallenge, CaptchaRetryPolicy, CaptchaSource,
+        CaptchaSourceError, solve_with_retry,
+    },
     credential_refresh::{
         backfill_account_credentials, has_authentication_failure, refresh_account_cookie,
     },
@@ -1296,6 +1300,29 @@ async fn set_like_with_captcha(
     }
 }
 
+/// 社区验证码来源：每轮重新创建，生成新的 App DS。
+struct BbsSource<'a> {
+    client: &'a BbsClient,
+    signer: &'a mut DsSigner<SystemClock, ThreadRandom>,
+}
+
+impl CaptchaSource for BbsSource<'_> {
+    async fn next_challenge(&mut self) -> Result<CaptchaChallenge, CaptchaSourceError> {
+        let ds = self.signer.sign_app().to_string();
+        match self.client.create_verification(&ds).await {
+            Ok(verification) => Ok(CaptchaChallenge::new(
+                verification.gt,
+                verification.challenge,
+            )),
+            Err(BbsError::AuthExpired) => Err(CaptchaSourceError::Unavailable("米游社认证已失效")),
+            Err(_) => Err(CaptchaSourceError::Unavailable("创建米游社验证码失败")),
+        }
+    }
+}
+
+/// 通过共享核心求解社区验证码，成功后只校验一次。
+///
+/// 求解成功立即结束循环；校验失败立即终止且不重试校验 POST。
 async fn solve_bbs_captcha(
     client: &BbsClient,
     captcha: Option<&CaptchaClient>,
@@ -1304,90 +1331,49 @@ async fn solve_bbs_captcha(
 ) -> Result<String, ActionError> {
     let captcha = captcha
         .ok_or_else(|| ActionError::Captcha("触发验证码，但未配置 captcha.endpoint".to_owned()))?;
-    let max_attempts = max_attempts.max(1);
-    let mut last_error = None;
-    let mut attempts_used = 0u32;
-    // 只累计主动等待时间，网络耗时不计入，便于报告区分「等待」与「请求」。
-    let mut waited = Duration::ZERO;
-    for attempt in 1..=max_attempts {
-        attempts_used = attempt;
-        let ds = signer.sign_app().to_string();
-        let verification = match client.create_verification(&ds).await {
-            Ok(verification) => verification,
-            Err(error) => {
-                tracing::warn!(
-                    attempt,
-                    max_attempts,
-                    stage = "create",
-                    "创建米游社验证码失败，停止重新生成"
-                );
-                return Err(ActionError::Captcha(format!(
-                    "创建米游社验证码失败：{error}\n失败阶段：创建；已用轮次：{attempt}/{max_attempts}；停止原因：创建失败"
-                )));
-            }
-        };
-        match captcha
-            .solve(&verification.gt, &verification.challenge)
-            .await
-        {
-            Ok(solution) => {
-                let ds = signer.sign_app().to_string();
-                return match client
-                    .verify_verification(&solution.challenge, &solution.validate, &ds)
-                    .await
-                {
-                    Ok(challenge) => Ok(challenge),
-                    Err(error) => {
-                        tracing::warn!(
-                            attempt,
-                            max_attempts,
-                            stage = "verify",
-                            "米游社验证码校验失败"
-                        );
-                        Err(ActionError::Captcha(format!(
-                            "米游社验证码校验失败：{error}\n失败阶段：校验；已用轮次：{attempt}/{max_attempts}；停止原因：校验失败"
-                        )))
-                    }
-                };
-            }
-            Err(error) => {
-                let reason = error.safe_reason();
-                let decision = error.retry_decision();
-                last_error = Some(reason);
-                // 确定不可恢复的失败（配置错误、401/403/404 等）不再消耗剩余轮次。
-                if decision == CaptchaRetryDecision::Stop {
-                    tracing::warn!(
-                        attempt,
-                        max_attempts,
-                        reason,
-                        decision = error.decision_label(),
-                        "验证码求解遇到不可恢复错误，停止重新生成"
-                    );
-                    return Err(ActionError::Captcha(format!(
-                        "验证码求解失败：{reason}\n失败阶段：求解；安全类别：{reason}\n已用轮次：{attempts_used}/{max_attempts}；累计等待：{} 秒；停止原因：不可恢复错误，已停止重新生成",
-                        waited.as_secs(),
-                    )));
-                }
-                if attempt < max_attempts {
-                    tracing::warn!(
-                        attempt,
-                        max_attempts,
-                        delay_seconds = CAPTCHA_RETRY_DELAY.as_secs(),
-                        reason,
-                        decision = error.decision_label(),
-                        "验证码平台返回异常，等待后重新生成验证码"
-                    );
-                    tokio::time::sleep(CAPTCHA_RETRY_DELAY).await;
-                    waited += CAPTCHA_RETRY_DELAY;
-                }
-            }
+    let policy = CaptchaRetryPolicy::for_community(max_attempts, CAPTCHA_RETRY_DELAY);
+    let mut budget = CaptchaAttemptBudget::new();
+
+    // 局部作用域：共享核心借用 signer 期间不与其他使用冲突。
+    let solved = {
+        let mut source = BbsSource { client, signer };
+        solve_with_retry(captcha, &mut source, policy, &mut budget).await
+    };
+
+    let solution = match solved {
+        Ok(success) => success.solution,
+        Err(failure) => {
+            tracing::warn!(
+                stage = "solve",
+                solves_used = failure.solves_used,
+                max_attempts = policy.max_attempts,
+                reason = failure.reason,
+                stop = failure.stop.label(),
+                "社区验证码求解终止"
+            );
+            return Err(ActionError::Captcha(failure.report_message(policy)));
+        }
+    };
+
+    // 校验只调用一次；失败不重试 POST。
+    let ds = signer.sign_app().to_string();
+    match client
+        .verify_verification(&solution.challenge, &solution.validate, &ds)
+        .await
+    {
+        Ok(challenge) => Ok(challenge),
+        Err(error) => {
+            tracing::warn!(
+                stage = "verify",
+                solves_used = budget.solves_used,
+                "米游社验证码校验失败"
+            );
+            Err(ActionError::Captcha(format!(
+                "米游社验证码校验失败：{error}\n失败阶段：校验；已用轮次：{}/{}；停止原因：校验失败",
+                budget.solves_used, policy.max_attempts
+            )))
         }
     }
-    Err(ActionError::Captcha(format!(
-        "验证码平台连续 {attempts_used} 次求解失败：{}\n失败阶段：求解；已用轮次：{attempts_used}/{max_attempts}；累计等待：{} 秒；停止原因：求解轮次耗尽",
-        last_error.unwrap_or("未知错误"),
-        waited.as_secs(),
-    )))
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

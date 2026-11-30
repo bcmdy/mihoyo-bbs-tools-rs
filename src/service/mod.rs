@@ -1,5 +1,6 @@
 mod batch;
 mod bbs_runner;
+mod captcha_retry;
 mod cloud_runner;
 mod credential_refresh;
 mod qinglong;

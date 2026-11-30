@@ -19,6 +19,10 @@ use crate::{
 
 use super::{
     CredentialPersistence, RecordKind, RunReport, TaskId, TaskOutcome, TaskRecord,
+    captcha_retry::{
+        CaptchaAttemptBudget, CaptchaChallenge, CaptchaRetryPolicy, SeedOnlySource,
+        solve_with_retry,
+    },
     credential_refresh::{has_authentication_failure, refresh_account_cookie},
     resolve_device_id,
 };
@@ -595,13 +599,23 @@ async fn submit_china_sign_once(
                     "触发验证码，但未配置 captcha.endpoint".to_owned(),
                 );
             };
-            let solution = match captcha.solve(&gt, &challenge).await {
-                Ok(solution) => solution,
-                Err(error) => {
-                    return ChinaSubmitResult::CaptchaBlocked(format!(
-                        "验证码平台求解失败：{}",
-                        error.safe_reason()
-                    ));
+            // 首阶段：只求解签到返回的这一组参数，有效上限 1、不重试、不等待。
+            // 重新生成需要可验证的参数来源，尚未接入（见优化方案 3.2）。
+            let policy = CaptchaRetryPolicy::seed_only();
+            let mut budget = CaptchaAttemptBudget::new();
+            let mut source = SeedOnlySource::new(CaptchaChallenge::new(gt, challenge));
+            let solution = match solve_with_retry(captcha, &mut source, policy, &mut budget).await {
+                Ok(success) => success.solution,
+                Err(failure) => {
+                    tracing::warn!(
+                        stage = "solve",
+                        solves_used = failure.solves_used,
+                        max_attempts = policy.max_attempts,
+                        reason = failure.reason,
+                        stop = failure.stop.label(),
+                        "国内签到验证码求解终止（重新生成未接入）"
+                    );
+                    return ChinaSubmitResult::CaptchaBlocked(failure.report_message(policy));
                 }
             };
             let headers = CaptchaHeaders {
@@ -1115,6 +1129,145 @@ mod tests {
             result,
             ChinaSubmitResult::CaptchaBlocked(message) if message.contains("captcha.endpoint")
         ));
+    }
+
+    /// 国内首次求解成功：签到 POST 两次（首次返回验证码 + 带证明补发），
+    /// 验证码平台只有一次请求，且只求解首轮参数。
+    #[tokio::test]
+    async fn china_captcha_solved_once_then_resubmits_with_proof() {
+        let server = MockServer::start().await;
+        let sign_count = Arc::new(AtomicUsize::new(0));
+        let responder_count = Arc::clone(&sign_count);
+        Mock::given(method("POST"))
+            .and(path("/event/luna/sign"))
+            .respond_with(move |_request: &Request| {
+                let attempt = responder_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt == 1 {
+                    // 首次：要求验证码。
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {"success": 1, "gt": "gt-value", "challenge": "challenge-value"}
+                    }))
+                } else {
+                    // 带证明补发：成功。
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {"success": 0}
+                    }))
+                }
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        // 验证码平台：只允许一次请求。
+        let solver = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pass_nine"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"result": "success", "validate": "validate-value"}
+            })))
+            .expect(1)
+            .mount(&solver)
+            .await;
+
+        let http = HttpClient::builder().build().unwrap();
+        let client = ChinaCheckinClient::new(
+            http.clone(),
+            SecretString::new("cookie_token=secret"),
+            "device-id",
+        )
+        .endpoint_override(Url::parse(&server.uri()).unwrap());
+        let captcha = Some(CaptchaClient::new(
+            http,
+            Url::parse(&format!("{}/pass_nine", solver.uri())).unwrap(),
+        ));
+        let mut signer = DsSigner::new(SystemClock, ThreadRandom);
+        let result = submit_china_sign_once(
+            &client,
+            captcha.as_ref(),
+            &mut signer,
+            ChinaGame::Genshin,
+            "cn_gf01",
+            "10001",
+        )
+        .await;
+
+        assert!(
+            matches!(
+                result,
+                ChinaSubmitResult::Submitted {
+                    outcome: TaskOutcome::Success,
+                    captcha_solved: true
+                }
+            ),
+            "应带证明补发成功"
+        );
+        assert_eq!(sign_count.load(Ordering::SeqCst), 2, "首次 + 带证明补发");
+    }
+
+    /// 国内求解失败：只发出一次签到 POST，不重复求解同一组参数，
+    /// 也不额外创建验证码或再次签到。
+    #[tokio::test]
+    async fn china_captcha_failure_stops_after_single_submission() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/event/luna/sign"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "retcode": 0,
+                "message": "OK",
+                "data": {"success": 1, "gt": "gt-value", "challenge": "challenge-value"}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let solver = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/pass_nine"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": {"result": "failed"}
+            })))
+            .expect(1)
+            .mount(&solver)
+            .await;
+
+        let http = HttpClient::builder().build().unwrap();
+        let client = ChinaCheckinClient::new(
+            http.clone(),
+            SecretString::new("cookie_token=secret"),
+            "device-id",
+        )
+        .endpoint_override(Url::parse(&server.uri()).unwrap());
+        let captcha = Some(CaptchaClient::new(
+            http,
+            Url::parse(&format!("{}/pass_nine", solver.uri())).unwrap(),
+        ));
+        let mut signer = DsSigner::new(SystemClock, ThreadRandom);
+        let result = submit_china_sign_once(
+            &client,
+            captcha.as_ref(),
+            &mut signer,
+            ChinaGame::Genshin,
+            "cn_gf01",
+            "10001",
+        )
+        .await;
+
+        let ChinaSubmitResult::CaptchaBlocked(message) = result else {
+            panic!("求解失败应报告需要验证码");
+        };
+        // 报告应给出真实轮次 1/1，而不是配置的 5 轮。
+        assert!(message.contains("1/1"), "应显示实际轮次: {message}");
+        assert!(
+            message.contains("轮次耗尽") || message.contains("参数不可用"),
+            "应说明停止原因: {message}"
+        );
+        // 文案不得泄漏参数原文。
+        assert!(!message.contains("gt-value"));
+        assert!(!message.contains("challenge-value"));
     }
 
     /// 状态序列：Pending → 提交成功 → Pending → Pending → 已签到。
