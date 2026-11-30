@@ -16,3 +16,13 @@ config/*.tmp
 
 # 提交信息临时文件（仅本地使用）
 .git-commit-msg.txt
+
+# 便携运行目录 log/ 是本地运行产物，内含真实配置、备份与二进制，
+# 可能携带明文 Cookie、SToken 与通知凭据，整目录一律忽略。
+log/
+
+# 运行期可能生成在任意配置目录旁的备份与临时文件（如使用 -c 指向仓库内路径）
+backups/
+*.session
+*.backup
+*.editing
