@@ -3,6 +3,7 @@ mod bbs_runner;
 mod cloud_runner;
 mod credential_refresh;
 mod qinglong;
+mod recovery;
 mod report;
 mod runner;
 mod runtime_delay;
@@ -16,6 +17,11 @@ pub use batch::{BatchEntry, BatchReport, ConfigDirectoryError, discover_config_f
 pub use bbs_runner::{run_bbs, run_bbs_with_persistence, run_bbs_with_refresh};
 pub use cloud_runner::run_cloud_games;
 pub use qinglong::{QinglongError, QinglongSettings, qinglong_settings};
+pub use recovery::{
+    CommunityRecoveryTarget, RecoveryGame, RecoveryReport, RecoveryTarget,
+    collect_community_targets, is_recoverable_community_record, is_recoverable_outcome,
+    is_recoverable_record, recover_community_rewards, recover_game_checkins, recovery_budget,
+};
 pub use report::{
     CoinDetails, RecordDetails, RecordKind, RunReport, TaskCounts, TaskId, TaskOutcome, TaskRecord,
 };

@@ -39,7 +39,9 @@ const CHECKIN_CONFIRM_WINDOW: Duration = Duration::ZERO;
 
 pub async fn run_china_checkin(config: &Config) -> RunReport {
     let mut runtime_config = config.clone();
-    run_china_checkin_inner(&mut runtime_config, CredentialPersistence::ReadOnly).await
+    run_china_checkin_inner(&mut runtime_config, CredentialPersistence::ReadOnly)
+        .await
+        .0
 }
 
 pub async fn run_china_checkin_with_refresh(config: &mut Config, path: &Path) -> RunReport {
@@ -50,22 +52,33 @@ pub async fn run_china_checkin_with_persistence(
     config: &mut Config,
     persistence: CredentialPersistence<'_>,
 ) -> RunReport {
+    run_china_checkin_inner(config, persistence).await.0
+}
+
+/// 与 [`run_china_checkin_with_persistence`] 相同，但同时返回可在运行末尾
+/// 做只读复核的目标列表。收集目标不产生任何额外网络请求。
+pub async fn run_china_checkin_with_recovery_targets(
+    config: &mut Config,
+    persistence: CredentialPersistence<'_>,
+) -> (RunReport, Vec<super::RecoveryTarget>) {
     run_china_checkin_inner(config, persistence).await
 }
 
 async fn run_china_checkin_inner(
     config: &mut Config,
     persistence: CredentialPersistence<'_>,
-) -> RunReport {
+) -> (RunReport, Vec<super::RecoveryTarget>) {
     let mut report = RunReport::default();
+    let mut recovery = Vec::new();
     for account_index in 0..config.accounts.len() {
         let account = config.accounts[account_index].clone();
         if !account.enabled || !account.tasks.china_game_checkin {
             continue;
         }
-        let first = run_china_account(config, &account).await;
+        let (first, mut targets) = run_china_account(config, account_index, &account).await;
         if !has_authentication_failure(&first) {
             report.extend(first);
+            recovery.append(&mut targets);
             continue;
         }
 
@@ -104,7 +117,10 @@ async fn run_china_checkin_inner(
                     },
                 ));
                 let refreshed = config.accounts[account_index].clone();
-                report.extend(run_china_account(config, &refreshed).await);
+                let (rerun, mut targets) =
+                    run_china_account(config, account_index, &refreshed).await;
+                report.extend(rerun);
+                recovery.append(&mut targets);
             }
             Err(message) => {
                 report.extend(first);
@@ -118,11 +134,16 @@ async fn run_china_checkin_inner(
             }
         }
     }
-    report
+    (report, recovery)
 }
 
-async fn run_china_account(config: &Config, account: &AccountConfig) -> RunReport {
+async fn run_china_account(
+    config: &Config,
+    account_index: usize,
+    account: &AccountConfig,
+) -> (RunReport, Vec<super::RecoveryTarget>) {
     let mut report = RunReport::default();
+    let mut recovery = Vec::new();
     let http = match build_account_http(config, account) {
         Ok(http) => http,
         Err(message) => {
@@ -133,7 +154,7 @@ async fn run_china_account(config: &Config, account: &AccountConfig) -> RunRepor
                 TaskOutcome::NetworkFailed,
                 &message,
             ));
-            return report;
+            return (report, recovery);
         }
     };
     let cookie = account.credentials.cookie.clone();
@@ -160,13 +181,17 @@ async fn run_china_account(config: &Config, account: &AccountConfig) -> RunRepor
                 .role_blacklist
                 .for_game(*configured_game),
             max_attempts: config.runtime.task_max_attempts,
+            account_index,
         };
-        run_game(&mut report, &mut signer, game, context).await;
+        run_game(&mut report, &mut recovery, &mut signer, game, context).await;
     }
-    report
+    (report, recovery)
 }
 
-fn build_account_http(config: &Config, account: &AccountConfig) -> Result<HttpClient, String> {
+pub(super) fn build_account_http(
+    config: &Config,
+    account: &AccountConfig,
+) -> Result<HttpClient, String> {
     crate::http::factory::for_account(config, account).map_err(|error| {
         // 只暴露类别，不把代理地址等连接细节写进任务报告。
         crate::http::safe_http_reason(&error).to_owned()
@@ -174,8 +199,20 @@ fn build_account_http(config: &Config, account: &AccountConfig) -> Result<HttpCl
 }
 
 pub async fn run_hoyolab_checkin(config: &Config) -> RunReport {
+    run_hoyolab_checkin_inner(config).await.0
+}
+
+/// 与 [`run_hoyolab_checkin`] 相同，但同时返回可在运行末尾做只读复核的目标。
+pub async fn run_hoyolab_checkin_with_recovery_targets(
+    config: &Config,
+) -> (RunReport, Vec<super::RecoveryTarget>) {
+    run_hoyolab_checkin_inner(config).await
+}
+
+async fn run_hoyolab_checkin_inner(config: &Config) -> (RunReport, Vec<super::RecoveryTarget>) {
     let mut report = RunReport::default();
-    for account in &config.accounts {
+    let mut recovery = Vec::new();
+    for (account_index, account) in config.accounts.iter().enumerate() {
         if !account.enabled || !account.tasks.hoyolab_checkin {
             continue;
         }
@@ -210,7 +247,7 @@ pub async fn run_hoyolab_checkin(config: &Config) -> RunReport {
             .language(language)
             .user_agent(user_agent);
         for game in games.iter().filter_map(config_game_to_hoyolab) {
-            run_hoyolab_game(
+            let outcome = run_hoyolab_game(
                 &mut report,
                 &account.name,
                 &client,
@@ -218,9 +255,19 @@ pub async fn run_hoyolab_checkin(config: &Config) -> RunReport {
                 config.runtime.task_max_attempts,
             )
             .await;
+            // 只登记可能「已提交但未确认」的目标，不做任何额外请求。
+            if super::is_recoverable_outcome(outcome) {
+                recovery.push(super::RecoveryTarget {
+                    account_index,
+                    game: super::RecoveryGame::Hoyolab(game),
+                    region: String::new(),
+                    uid: String::new(),
+                    record_subject: game.spec().display_name.to_owned(),
+                });
+            }
         }
     }
-    report
+    (report, recovery)
 }
 
 struct ChinaGameContext<'a> {
@@ -229,10 +276,12 @@ struct ChinaGameContext<'a> {
     captcha: Option<&'a CaptchaClient>,
     role_blacklist: &'a [String],
     max_attempts: u32,
+    account_index: usize,
 }
 
 async fn run_game(
     report: &mut RunReport,
+    recovery: &mut Vec<super::RecoveryTarget>,
     signer: &mut DsSigner<SystemClock, ThreadRandom>,
     game: ChinaGame,
     context: ChinaGameContext<'_>,
@@ -277,7 +326,7 @@ async fn run_game(
             ));
             continue;
         }
-        run_china_role(
+        let outcome = run_china_role(
             report,
             context.account,
             &subject,
@@ -291,6 +340,17 @@ async fn run_game(
             context.max_attempts,
         )
         .await;
+        // 只有「已提交但未确认」的结论才值得在末尾做只读复核；
+        // 这里仅登记目标，不发起任何请求。
+        if super::is_recoverable_outcome(outcome) {
+            recovery.push(super::RecoveryTarget {
+                account_index: context.account_index,
+                game: super::RecoveryGame::China(game),
+                region: role.region.clone(),
+                uid: role.uid.clone(),
+                record_subject: subject,
+            });
+        }
     }
 }
 
@@ -332,7 +392,7 @@ fn classify_checkin_error(error: &CheckinError) -> TaskOutcome {
     }
 }
 
-fn checkin_error_message(error: &CheckinError) -> String {
+pub(super) fn checkin_error_message(error: &CheckinError) -> String {
     match error {
         CheckinError::CookieInvalid => "Cookie 无效或已过期".to_owned(),
         CheckinError::Http(_) => "网络请求失败".to_owned(),
@@ -351,7 +411,7 @@ fn classify_hoyolab_checkin_error(error: &HoyolabCheckinError) -> TaskOutcome {
     }
 }
 
-fn hoyolab_checkin_error_message(error: &HoyolabCheckinError) -> String {
+pub(super) fn hoyolab_checkin_error_message(error: &HoyolabCheckinError) -> String {
     match error {
         HoyolabCheckinError::CookieInvalid => "Cookie 无效或已过期".to_owned(),
         HoyolabCheckinError::Http(_) => "网络请求失败".to_owned(),
@@ -588,7 +648,7 @@ async fn run_china_role(
     uid: &str,
     rewards: Option<&[Reward]>,
     max_attempts: u32,
-) {
+) -> TaskOutcome {
     let max_attempts = max_attempts.max(1);
 
     // 首次只读查询：已签到、首次绑定与查询错误都在此终止，不产生任何提交。
@@ -604,7 +664,7 @@ async fn run_china_role(
                 TaskOutcome::Skipped,
                 "首次绑定，请先手动签到一次",
             ));
-            return;
+            return TaskOutcome::Skipped;
         }
         Ok(CheckinState::AlreadySigned { total_sign_day }) => {
             report.push(record(
@@ -618,12 +678,13 @@ async fn run_china_role(
                     total_sign_day,
                 ),
             ));
-            return;
+            return TaskOutcome::AlreadyCompleted;
         }
         Ok(CheckinState::Pending { .. }) => {}
         Err(error) => {
+            let outcome = classify_checkin_error(&error);
             push_error(report, account, subject, error);
-            return;
+            return outcome;
         }
     }
 
@@ -642,7 +703,7 @@ async fn run_china_role(
                         TaskOutcome::CaptchaRequired,
                         &message,
                     ));
-                    return;
+                    return TaskOutcome::CaptchaRequired;
                 }
                 result => Some(result),
             };
@@ -683,7 +744,7 @@ async fn run_china_role(
                     outcome,
                     &with_reward(&confirmation, rewards, total_sign_day),
                 ));
-                return;
+                return outcome;
             }
             Confirmation::FirstBind => {
                 report.push(record(
@@ -693,7 +754,7 @@ async fn run_china_role(
                     TaskOutcome::NetworkFailed,
                     "签到提交后复查显示需要首次手动签到，已停止重试",
                 ));
-                return;
+                return TaskOutcome::NetworkFailed;
             }
             Confirmation::Failed(error) => {
                 let outcome = classify_checkin_error(&error);
@@ -710,7 +771,7 @@ async fn run_china_role(
                     )
                     .with_error_code(checkin_error_code(&error)),
                 );
-                return;
+                return outcome;
             }
             Confirmation::StillPending => {
                 // 认证已失效时不能靠下一次提交“再试”：交给账号级 SToken 刷新，
@@ -725,7 +786,7 @@ async fn run_china_role(
                             "第 {submissions} 次签到提交显示认证失效；已提交，结果未知，未再次提交，等待凭据刷新后先做只读状态确认"
                         ),
                     ));
-                    return;
+                    return TaskOutcome::AuthenticationFailed;
                 }
                 // 确认窗口内明确仍未完成，且还有提交次数时，才允许下一次提交。
                 if submissions >= max_attempts {
@@ -736,7 +797,7 @@ async fn run_china_role(
                         submissions,
                         last_submission,
                     );
-                    return;
+                    return TaskOutcome::StateSyncTimeout;
                 }
             }
         }
@@ -827,7 +888,7 @@ async fn run_hoyolab_game(
                 TaskOutcome::Skipped,
                 "首次绑定，请先手动签到一次",
             ));
-            return;
+            return TaskOutcome::Skipped;
         }
         Ok(CheckinState::AlreadySigned { total_sign_day }) => {
             let rewards = client.home(game).await.ok();
@@ -1100,7 +1161,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut report = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut report,
             "account",
             "原神 / ***0001",
@@ -1164,7 +1225,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut report = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut report,
             "account",
             "原神 / ***0001",
@@ -1222,7 +1283,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut report = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut report,
             "account",
             "原神 / ***0001",
@@ -1497,7 +1558,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut report = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut report,
             "account",
             "原神 / ***0001",
@@ -1565,7 +1626,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut report = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut report,
             "account",
             "原神 / ***0001",
@@ -1631,7 +1692,7 @@ mod tests {
         let mut signer = DsSigner::new(SystemClock, ThreadRandom);
         let mut first = RunReport::default();
 
-        run_china_role(
+        let _ = run_china_role(
             &mut first,
             "account",
             "原神 / ***0001",
@@ -1654,7 +1715,7 @@ mod tests {
 
         // 模拟账号级 SToken 刷新后重跑：只读查询已签到即返回，不产生第二次提交。
         let mut second = RunReport::default();
-        run_china_role(
+        let _ = run_china_role(
             &mut second,
             "account",
             "原神 / ***0001",

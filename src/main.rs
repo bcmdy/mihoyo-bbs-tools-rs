@@ -77,16 +77,28 @@ async fn run(cli: Cli) -> Result<u8, AppError> {
             }
             service::apply_runtime_delay(&loaded.config.runtime).await;
             let mut report = service::RunReport::default();
+            let mut recovery_targets = Vec::new();
             if matches!(region, CheckinRegion::China | CheckinRegion::All) {
                 let persistence = credential_persistence(loaded.source, &path);
-                report.extend(
-                    service::run_china_checkin_with_persistence(&mut loaded.config, persistence)
-                        .await,
-                );
+                let (china_report, targets) = service::run_china_checkin_with_recovery_targets(
+                    &mut loaded.config,
+                    persistence,
+                )
+                .await;
+                report.extend(china_report);
+                recovery_targets = targets;
             }
             if matches!(region, CheckinRegion::Hoyolab | CheckinRegion::All) {
-                report.extend(service::run_hoyolab_checkin(&loaded.config).await);
+                let (hoyolab_report, mut targets) =
+                    service::run_hoyolab_checkin_with_recovery_targets(&loaded.config).await;
+                report.extend(hoyolab_report);
+                recovery_targets.append(&mut targets);
             }
+            // 末尾只读复核：确认已签到的目标改判，绝不追加副作用请求。
+            let recovered =
+                service::recover_game_checkins(&loaded.config, &mut report, &recovery_targets)
+                    .await;
+            log_recovery("签到", &recovered);
             return finish_report(&loaded.config, &report, ReportFormat::Text, false, false).await;
         }
         Command::Run {
@@ -932,11 +944,18 @@ async fn execute_run(
     service::apply_runtime_delay(&config.runtime).await;
     let all = tasks.is_empty();
     let mut report = service::RunReport::default();
+    let mut recovery_targets = Vec::new();
     if all || tasks.contains(&RunTask::ChinaCheckin) {
-        report.extend(service::run_china_checkin_with_persistence(&mut config, persistence).await);
+        let (china_report, targets) =
+            service::run_china_checkin_with_recovery_targets(&mut config, persistence).await;
+        report.extend(china_report);
+        recovery_targets = targets;
     }
     if all || tasks.contains(&RunTask::HoyolabCheckin) {
-        report.extend(service::run_hoyolab_checkin(&config).await);
+        let (hoyolab_report, mut targets) =
+            service::run_hoyolab_checkin_with_recovery_targets(&config).await;
+        report.extend(hoyolab_report);
+        recovery_targets.append(&mut targets);
     }
     if all || tasks.contains(&RunTask::Bbs) {
         report.extend(service::run_bbs_with_persistence(&mut config, persistence).await);
@@ -949,7 +968,32 @@ async fn execute_run(
     if all || tasks.contains(&RunTask::WebActivity) {
         report.extend(service::run_web_activities(&config));
     }
+    // 末尾只读复核：在渲染、推送与计算退出码之前修正可能的误判。
+    // 该阶段只查询状态，不提交签到、不求解验证码，也不发送通知。
+    let recovered = service::recover_game_checkins(&config, &mut report, &recovery_targets).await;
+    log_recovery("游戏签到", &recovered);
+
+    // 社区账号奖励任务单独复核：只认目标任务自身的 award_received。
+    let community_targets = service::collect_community_targets(&config, &report);
+    let community_recovered =
+        service::recover_community_rewards(&config, &mut report, &community_targets).await;
+    log_recovery("社区任务", &community_recovered);
+
     (config, report)
+}
+
+/// 恢复阶段的摘要日志；未尝试任何目标时不输出，避免正常运行时产生噪音。
+fn log_recovery(stage: &str, report: &service::RecoveryReport) {
+    if report.is_empty() {
+        return;
+    }
+    tracing::info!(
+        stage,
+        attempted = report.attempted,
+        recovered = report.recovered,
+        unresolved = report.unresolved,
+        "运行末尾只读复核完成"
+    );
 }
 
 fn credential_persistence<'a>(
