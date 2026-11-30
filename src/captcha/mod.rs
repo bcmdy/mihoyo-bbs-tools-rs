@@ -73,7 +73,7 @@ impl CaptchaError {
     ///
     /// `Rejected(_)` 归为可重试：安全文案无法区分原始拒绝原因，既有日志显示
     /// 部分失败在重试后恢复。是否真正重试仍由调用方的轮次与等待预算决定。
-    pub const fn retry_decision(&self) -> CaptchaRetryDecision {
+    pub fn retry_decision(&self) -> CaptchaRetryDecision {
         match self {
             // 平台明确返回非 success：可能是瞬时误判，保持有限重试。
             Self::Rejected(_) => CaptchaRetryDecision::Retry,
@@ -102,7 +102,7 @@ impl CaptchaError {
     }
 
     /// 供日志与报告使用的失败阶段安全类别，不包含平台原文。
-    pub const fn decision_label(&self) -> &'static str {
+    pub fn decision_label(&self) -> &'static str {
         match self.retry_decision() {
             CaptchaRetryDecision::Retry => "retry",
             CaptchaRetryDecision::Stop => "stop",
