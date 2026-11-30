@@ -874,7 +874,7 @@ async fn run_hoyolab_game(
     client: &HoyolabCheckinClient,
     game: HoyolabGame,
     max_attempts: u32,
-) {
+) -> TaskOutcome {
     let subject = game.spec().display_name;
     let max_attempts = max_attempts.max(1);
 
@@ -903,12 +903,12 @@ async fn run_hoyolab_game(
                     total_sign_day,
                 ),
             ));
-            return;
+            return TaskOutcome::AlreadyCompleted;
         }
         Ok(CheckinState::Pending { .. }) => {}
         Err(error) => {
             push_hoyolab_error(report, account, subject, error);
-            return;
+            return TaskOutcome::NetworkFailed;
         }
     }
 
@@ -929,7 +929,7 @@ async fn run_hoyolab_game(
                     TaskOutcome::CaptchaRequired,
                     "触发验证码，已停止本次签到",
                 ));
-                return;
+                return TaskOutcome::CaptchaRequired;
             }
             Err(error) => Some(HoyolabSubmitResult::Failed(error)),
         };
@@ -961,7 +961,7 @@ async fn run_hoyolab_game(
                     outcome,
                     &with_reward(&confirmation, rewards.as_deref(), total_sign_day),
                 ));
-                return;
+                return outcome;
             }
             Confirmation::FirstBind => {
                 report.push(record(
@@ -971,7 +971,7 @@ async fn run_hoyolab_game(
                     TaskOutcome::NetworkFailed,
                     "签到提交后复查显示需要首次手动签到，已停止重试",
                 ));
-                return;
+                return TaskOutcome::NetworkFailed;
             }
             Confirmation::Failed(error) => {
                 let outcome = classify_hoyolab_checkin_error(&error);
@@ -988,7 +988,7 @@ async fn run_hoyolab_game(
                     )
                     .with_error_code(hoyolab_error_code(&error)),
                 );
-                return;
+                return outcome;
             }
             Confirmation::StillPending => {
                 // 确认窗口内明确仍未完成，且还有提交次数时，才允许下一次提交。
@@ -1000,7 +1000,7 @@ async fn run_hoyolab_game(
                         submissions,
                         last_submission,
                     );
-                    return;
+                    return TaskOutcome::StateSyncTimeout;
                 }
             }
         }

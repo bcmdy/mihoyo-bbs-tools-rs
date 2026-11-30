@@ -8,7 +8,7 @@ use crate::{
     },
     captcha::{CaptchaClient, CaptchaRetryDecision},
     config::{AccountConfig, BbsTaskConfig, Config},
-    http::{HttpClient, RetryPolicy},
+    http::HttpClient,
     signing::{DsSigner, SystemClock, ThreadRandom},
 };
 
@@ -1555,7 +1555,7 @@ mod tests {
     use crate::{
         bbs::{BbsEndpoints, MissionProgress},
         captcha::CaptchaError,
-        http::HttpError,
+        http::{HttpError, RetryPolicy},
         signing::{BODY_SALT, sign_ds2_with},
     };
     use reqwest::Url;

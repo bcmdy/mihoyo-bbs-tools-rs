@@ -85,8 +85,8 @@ impl CaptchaError {
             // 408/429/5xx 与 HTTP 层的瞬时类别一致；其余非成功状态说明端点、
             // 鉴权或请求本身有问题，重试只会放大失败。
             Self::Http(HttpError::Status(status)) => {
-                if status == reqwest::StatusCode::REQUEST_TIMEOUT
-                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                if *status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || *status == reqwest::StatusCode::TOO_MANY_REQUESTS
                     || status.is_server_error()
                 {
                     CaptchaRetryDecision::Retry
