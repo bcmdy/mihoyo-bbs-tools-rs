@@ -101,7 +101,9 @@ pub struct CaptchaRetryPolicy {
 
 impl CaptchaRetryPolicy {
     /// 社区任务：轮次取 `task_max_attempts`，等待 `3×(M−1)` 秒。
-    pub const fn for_community(max_attempts: u32, delay: Duration) -> Self {
+    ///
+    /// `Duration::saturating_mul` 不是 const 方法，因此这里用普通函数。
+    pub fn for_community(max_attempts: u32, delay: Duration) -> Self {
         let attempts = if max_attempts == 0 { 1 } else { max_attempts };
         Self {
             max_attempts: attempts,
@@ -146,7 +148,9 @@ impl CaptchaAttemptBudget {
     }
 
     /// 是否还能再等待一次。
-    pub const fn can_wait(self, policy: CaptchaRetryPolicy) -> bool {
+    ///
+    /// `Duration::saturating_add` 不是 const 方法，因此这里用普通函数。
+    pub fn can_wait(self, policy: CaptchaRetryPolicy) -> bool {
         self.waited.saturating_add(policy.delay) <= policy.max_wait
     }
 }
