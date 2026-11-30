@@ -1307,25 +1307,48 @@ async fn solve_bbs_captcha(
     let max_attempts = max_attempts.max(1);
     let mut last_error = None;
     let mut attempts_used = 0u32;
+    // 只累计主动等待时间，网络耗时不计入，便于报告区分「等待」与「请求」。
+    let mut waited = Duration::ZERO;
     for attempt in 1..=max_attempts {
         attempts_used = attempt;
         let ds = signer.sign_app().to_string();
-        let verification = client
-            .create_verification(&ds)
-            .await
-            .map_err(|error| ActionError::Captcha(format!("创建米游社验证码失败：{error}")))?;
+        let verification = match client.create_verification(&ds).await {
+            Ok(verification) => verification,
+            Err(error) => {
+                tracing::warn!(
+                    attempt,
+                    max_attempts,
+                    stage = "create",
+                    "创建米游社验证码失败，停止重新生成"
+                );
+                return Err(ActionError::Captcha(format!(
+                    "创建米游社验证码失败：{error}\n失败阶段：创建；已用轮次：{attempt}/{max_attempts}；停止原因：创建失败"
+                )));
+            }
+        };
         match captcha
             .solve(&verification.gt, &verification.challenge)
             .await
         {
             Ok(solution) => {
                 let ds = signer.sign_app().to_string();
-                return client
+                return match client
                     .verify_verification(&solution.challenge, &solution.validate, &ds)
                     .await
-                    .map_err(|error| {
-                        ActionError::Captcha(format!("米游社验证码校验失败：{error}"))
-                    });
+                {
+                    Ok(challenge) => Ok(challenge),
+                    Err(error) => {
+                        tracing::warn!(
+                            attempt,
+                            max_attempts,
+                            stage = "verify",
+                            "米游社验证码校验失败"
+                        );
+                        Err(ActionError::Captcha(format!(
+                            "米游社验证码校验失败：{error}\n失败阶段：校验；已用轮次：{attempt}/{max_attempts}；停止原因：校验失败"
+                        )))
+                    }
+                };
             }
             Err(error) => {
                 let reason = error.safe_reason();
@@ -1341,7 +1364,8 @@ async fn solve_bbs_captcha(
                         "验证码求解遇到不可恢复错误，停止重新生成"
                     );
                     return Err(ActionError::Captcha(format!(
-                        "验证码求解失败（{reason}），已停止重新生成；已用轮次 {attempts_used}/{max_attempts}"
+                        "验证码求解失败：{reason}\n失败阶段：求解；安全类别：{reason}\n已用轮次：{attempts_used}/{max_attempts}；累计等待：{} 秒；停止原因：不可恢复错误，已停止重新生成",
+                        waited.as_secs(),
                     )));
                 }
                 if attempt < max_attempts {
@@ -1354,13 +1378,15 @@ async fn solve_bbs_captcha(
                         "验证码平台返回异常，等待后重新生成验证码"
                     );
                     tokio::time::sleep(CAPTCHA_RETRY_DELAY).await;
+                    waited += CAPTCHA_RETRY_DELAY;
                 }
             }
         }
     }
     Err(ActionError::Captcha(format!(
-        "验证码平台连续 {attempts_used} 次求解失败：{}",
-        last_error.unwrap_or("未知错误")
+        "验证码平台连续 {attempts_used} 次求解失败：{}\n失败阶段：求解；已用轮次：{attempts_used}/{max_attempts}；累计等待：{} 秒；停止原因：求解轮次耗尽",
+        last_error.unwrap_or("未知错误"),
+        waited.as_secs(),
     )))
 }
 
