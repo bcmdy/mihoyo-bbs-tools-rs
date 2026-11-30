@@ -26,8 +26,8 @@ pub use report::{
     CoinDetails, RecordDetails, RecordKind, RunReport, TaskCounts, TaskId, TaskOutcome, TaskRecord,
 };
 pub use runner::{
-    run_china_checkin, run_china_checkin_with_persistence, run_china_checkin_with_refresh,
-    run_hoyolab_checkin,
+    run_china_checkin, run_china_checkin_with_persistence, run_china_checkin_with_recovery_targets,
+    run_china_checkin_with_refresh, run_hoyolab_checkin, run_hoyolab_checkin_with_recovery_targets,
 };
 pub use runtime_delay::apply_runtime_delay;
 pub use scheduler::{
