@@ -334,25 +334,6 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    struct FixedSource {
-        items: Vec<Result<CaptchaChallenge, CaptchaSourceError>>,
-    }
-
-    impl FixedSource {
-        fn new(items: Vec<Result<CaptchaChallenge, CaptchaSourceError>>) -> Self {
-            Self { items }
-        }
-    }
-
-    impl CaptchaSource for FixedSource {
-        async fn next_challenge(&mut self) -> Result<CaptchaChallenge, CaptchaSourceError> {
-            if self.items.is_empty() {
-                return Err(CaptchaSourceError::Exhausted);
-            }
-            self.items.remove(0)
-        }
-    }
-
     /// 驱动一个「立即可完成」的 future；本模块测试不需要真实 await 网络。
     fn block_on_ready<F: Future>(future: F) -> F::Output {
         let mut future = pin!(future);
