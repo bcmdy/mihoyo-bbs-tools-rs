@@ -77,7 +77,7 @@ fn parse_dacapo(source: &str, account_name: &str) -> Result<LoadedConfig, Dacapo
     let retries = access.u64(
         &["日常", "米游社", "国服游戏", "重试次数"],
         "国服游戏.重试次数",
-        3,
+        u64::from(super::default_task_max_attempts()),
     )?;
     let retries = u32::try_from(retries).map_err(|_| DacapoError::Field {
         field: "国服游戏.重试次数",
@@ -978,6 +978,23 @@ mod tests {
   {extra}
 }}"#
         )
+    }
+
+    /// 缺「国服游戏.重试次数」时应取与原生配置一致的统一默认值 5，
+    /// 而不是继续硬编码 3；显式给出数值（如 "3"）仍保持原值。
+    #[test]
+    fn missing_retries_falls_back_to_unified_default() {
+        let source = minimal("").replace(
+            r#""国服游戏": {"重试次数": {"value": "3"}, "启用国服签到": false}"#,
+            r#""国服游戏": {"启用国服签到": false}"#,
+        );
+        let loaded = parse_dacapo(&source, "DaCapo:test").unwrap();
+        assert_eq!(
+            loaded.config.runtime.task_max_attempts,
+            super::super::default_task_max_attempts(),
+            "缺字段时应取统一默认值"
+        );
+        assert_eq!(loaded.config.runtime.task_max_attempts, 5);
     }
 
     #[test]

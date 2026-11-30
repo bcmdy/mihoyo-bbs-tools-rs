@@ -1936,7 +1936,7 @@ const fn default_retry_count() -> u32 {
     3
 }
 const fn default_task_max_attempts() -> u32 {
-    3
+    5
 }
 const fn default_random_delay() -> u64 {
     10
@@ -2110,7 +2110,7 @@ accounts:
         let loaded = parse(MINIMAL).unwrap();
         assert_eq!(loaded.config.runtime.request_timeout_seconds, 30);
         assert_eq!(loaded.config.runtime.timezone, "Asia/Shanghai");
-        assert_eq!(loaded.config.runtime.task_max_attempts, 3);
+        assert_eq!(loaded.config.runtime.task_max_attempts, 5);
         assert_eq!(loaded.config.runtime.schedule, ScheduleConfig::default());
         assert_eq!(
             loaded.config.accounts[0].credentials.cookie.expose_secret(),
