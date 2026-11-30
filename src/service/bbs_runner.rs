@@ -6,7 +6,7 @@ use crate::{
         BbsClient, BbsError, CoinSummary, ForumSignRequest, ForumSignState, ForumSpec, MissionKind,
         PostRef, forum_by_id,
     },
-    captcha::CaptchaClient,
+    captcha::{CaptchaClient, CaptchaRetryDecision},
     config::{AccountConfig, BbsTaskConfig, Config},
     http::{HttpClient, RetryPolicy},
     signing::{DsSigner, SystemClock, ThreadRandom},
@@ -191,15 +191,12 @@ async fn run_account(report: &mut RunReport, config: &Config, account: &AccountC
         &account.device.id,
         account.credentials.cookie.expose_secret(),
     );
-    let captcha = config.captcha.endpoint.clone().map(|endpoint| {
-        CaptchaClient::new(
-            http.clone().with_retry(RetryPolicy {
-                attempts: 1,
-                base_delay: Duration::ZERO,
-            }),
-            endpoint,
-        )
-    });
+    // 单次发送由 `CaptchaClient::new` 统一保证，这里无需再覆盖重试策略。
+    let captcha = config
+        .captcha
+        .endpoint
+        .clone()
+        .map(|endpoint| CaptchaClient::new(http.clone(), endpoint));
     let client = BbsClient::new(http, app_cookie, web_cookie, device_id).device(
         &account.device.name,
         &account.device.model,
@@ -1309,7 +1306,9 @@ async fn solve_bbs_captcha(
         .ok_or_else(|| ActionError::Captcha("触发验证码，但未配置 captcha.endpoint".to_owned()))?;
     let max_attempts = max_attempts.max(1);
     let mut last_error = None;
+    let mut attempts_used = 0u32;
     for attempt in 1..=max_attempts {
+        attempts_used = attempt;
         let ds = signer.sign_app().to_string();
         let verification = client
             .create_verification(&ds)
@@ -1330,13 +1329,28 @@ async fn solve_bbs_captcha(
             }
             Err(error) => {
                 let reason = error.safe_reason();
+                let decision = error.retry_decision();
                 last_error = Some(reason);
+                // 确定不可恢复的失败（配置错误、401/403/404 等）不再消耗剩余轮次。
+                if decision == CaptchaRetryDecision::Stop {
+                    tracing::warn!(
+                        attempt,
+                        max_attempts,
+                        reason,
+                        decision = error.decision_label(),
+                        "验证码求解遇到不可恢复错误，停止重新生成"
+                    );
+                    return Err(ActionError::Captcha(format!(
+                        "验证码求解失败（{reason}），已停止重新生成；已用轮次 {attempts_used}/{max_attempts}"
+                    )));
+                }
                 if attempt < max_attempts {
                     tracing::warn!(
                         attempt,
                         max_attempts,
                         delay_seconds = CAPTCHA_RETRY_DELAY.as_secs(),
                         reason,
+                        decision = error.decision_label(),
                         "验证码平台返回异常，等待后重新生成验证码"
                     );
                     tokio::time::sleep(CAPTCHA_RETRY_DELAY).await;
@@ -1345,7 +1359,7 @@ async fn solve_bbs_captcha(
         }
     }
     Err(ActionError::Captcha(format!(
-        "验证码平台连续 {max_attempts} 次求解失败：{}",
+        "验证码平台连续 {attempts_used} 次求解失败：{}",
         last_error.unwrap_or("未知错误")
     )))
 }

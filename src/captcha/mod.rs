@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::http::{HttpClient, HttpError};
+use crate::http::{HttpClient, HttpError, RetryPolicy};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CaptchaSolution {
@@ -63,6 +65,58 @@ impl CaptchaError {
             Self::InvalidResponse(_) => "验证码平台响应缺少有效结果",
         }
     }
+
+    /// 是否值得在重新生成验证码后继续求解。
+    ///
+    /// 只有可能恢复的失败才继续消耗轮次；配置、构造与明确的客户端错误
+    /// （如 400/401/403/404）重试也不会成功，应立即停止。
+    ///
+    /// `Rejected(_)` 归为可重试：安全文案无法区分原始拒绝原因，既有日志显示
+    /// 部分失败在重试后恢复。是否真正重试仍由调用方的轮次与等待预算决定。
+    pub const fn retry_decision(&self) -> CaptchaRetryDecision {
+        match self {
+            // 平台明确返回非 success：可能是瞬时误判，保持有限重试。
+            Self::Rejected(_) => CaptchaRetryDecision::Retry,
+            // 响应缺少有效字段：可能是平台单次返回残缺，可重试。
+            Self::InvalidResponse(_) => CaptchaRetryDecision::Retry,
+            Self::Http(HttpError::Timeout) => CaptchaRetryDecision::Retry,
+            Self::Http(HttpError::Connect(_)) => CaptchaRetryDecision::Retry,
+            Self::Http(HttpError::Decode(_)) => CaptchaRetryDecision::Retry,
+            // 408/429/5xx 与 HTTP 层的瞬时类别一致；其余非成功状态说明端点、
+            // 鉴权或请求本身有问题，重试只会放大失败。
+            Self::Http(HttpError::Status(status)) => {
+                if status == reqwest::StatusCode::REQUEST_TIMEOUT
+                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status.is_server_error()
+                {
+                    CaptchaRetryDecision::Retry
+                } else {
+                    CaptchaRetryDecision::Stop
+                }
+            }
+            // 配置或构造错误：必须先修配置。
+            Self::Http(
+                HttpError::InvalidUrl(_) | HttpError::InvalidProxy(_) | HttpError::Build(_),
+            ) => CaptchaRetryDecision::Stop,
+        }
+    }
+
+    /// 供日志与报告使用的失败阶段安全类别，不包含平台原文。
+    pub const fn decision_label(&self) -> &'static str {
+        match self.retry_decision() {
+            CaptchaRetryDecision::Retry => "retry",
+            CaptchaRetryDecision::Stop => "stop",
+        }
+    }
+}
+
+/// 单次验证码求解失败后的处理意图。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptchaRetryDecision {
+    /// 仍可能恢复，可在重新生成验证码后继续。
+    Retry,
+    /// 确定不可恢复，立即停止。
+    Stop,
 }
 
 #[derive(Clone)]
@@ -72,8 +126,20 @@ pub struct CaptchaClient {
 }
 
 impl CaptchaClient {
+    /// 构造验证码平台客户端。
+    ///
+    /// **验证码平台请求一律单次发送**：`solve` 每次都会携带同一组 `gt`/`challenge`，
+    /// 由 HTTP 层自动重发同一个请求既不会改变参数、也不会得到不同结果，只会让
+    /// 验证码平台的请求数成倍增长。因此这里覆盖调用方传入的重试策略，
+    /// 只保留代理与超时设置；业务层需要重试时必须重新创建验证码后显式再求解。
     pub fn new(http: HttpClient, endpoint: Url) -> Self {
-        Self { http, endpoint }
+        Self {
+            http: http.with_retry(RetryPolicy {
+                attempts: 1,
+                base_delay: Duration::ZERO,
+            }),
+            endpoint,
+        }
     }
 
     /// 调用兼容 pass_nine 的验证码平台。
@@ -240,5 +306,83 @@ mod tests {
             client(&invalid_server).solve("gt", "challenge").await,
             Err(CaptchaError::InvalidResponse(_))
         ));
+    }
+
+    /// `CaptchaClient::new` 必须覆盖调用方传入的重试策略：
+    /// 同一个 `gt/challenge` 不可能因重发而改变结果，重发只会放大请求数。
+    #[tokio::test]
+    async fn solve_sends_exactly_one_request_even_when_caller_retries() {
+        let server = MockServer::start().await;
+        // 期望只收到 1 次请求；返回 503 属 HTTP 层可重试状态，若不覆盖策略会重发。
+        Mock::given(method("GET"))
+            .and(path("/pass_nine"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let http = HttpClient::builder()
+            .retry(RetryPolicy {
+                attempts: 4,
+                base_delay: std::time::Duration::ZERO,
+            })
+            .build()
+            .unwrap();
+        let captcha = CaptchaClient::new(
+            http,
+            Url::parse(&format!("{}/pass_nine", server.uri())).unwrap(),
+        );
+
+        let result = captcha.solve("gt", "challenge").await;
+        assert!(
+            matches!(result, Err(CaptchaError::Http(HttpError::Status(_)))),
+            "503 应保留为 Status 分类，实际: {result:?}"
+        );
+
+        // `expect(1)` 在 server drop 时校验；显式再查询一次以获得明确断言。
+        let received = server.received_requests().await.unwrap_or_default();
+        assert_eq!(received.len(), 1, "验证码平台请求必须单次发送");
+    }
+
+    #[test]
+    fn retry_decision_separates_retryable_from_terminal_failures() {
+        use reqwest::StatusCode;
+
+        let retryable = [
+            CaptchaError::Rejected("failed".to_owned()),
+            CaptchaError::InvalidResponse("缺少 validate".to_owned()),
+            CaptchaError::Http(HttpError::Timeout),
+            CaptchaError::Http(HttpError::Connect("连接失败".to_owned())),
+            CaptchaError::Http(HttpError::Decode("无效 JSON".to_owned())),
+            CaptchaError::Http(HttpError::Status(StatusCode::REQUEST_TIMEOUT)),
+            CaptchaError::Http(HttpError::Status(StatusCode::TOO_MANY_REQUESTS)),
+            CaptchaError::Http(HttpError::Status(StatusCode::INTERNAL_SERVER_ERROR)),
+            CaptchaError::Http(HttpError::Status(StatusCode::SERVICE_UNAVAILABLE)),
+        ];
+        for error in retryable {
+            assert_eq!(
+                error.retry_decision(),
+                CaptchaRetryDecision::Retry,
+                "应可重试: {error:?}"
+            );
+            assert_eq!(error.decision_label(), "retry");
+        }
+
+        let terminal = [
+            CaptchaError::Http(HttpError::Status(StatusCode::BAD_REQUEST)),
+            CaptchaError::Http(HttpError::Status(StatusCode::UNAUTHORIZED)),
+            CaptchaError::Http(HttpError::Status(StatusCode::FORBIDDEN)),
+            CaptchaError::Http(HttpError::Status(StatusCode::NOT_FOUND)),
+            CaptchaError::Http(HttpError::Build("构造失败".to_owned())),
+            CaptchaError::Http(HttpError::InvalidProxy("代理无效".to_owned())),
+        ];
+        for error in terminal {
+            assert_eq!(
+                error.retry_decision(),
+                CaptchaRetryDecision::Stop,
+                "应立即停止: {error:?}"
+            );
+            assert_eq!(error.decision_label(), "stop");
+        }
     }
 }
