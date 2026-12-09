@@ -505,13 +505,14 @@ fn set_cloud_game_entry(
 }
 
 pub fn set_account_games(path: &Path, name: &str, games: &[u8]) -> Result<(), ConfigError> {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "genshin",
         "honkai2",
         "honkai3rd",
         "tears_of_themis",
         "star_rail",
         "zenless_zone_zero",
+        "planet",
     ];
     mutate_raw(path, |root| {
         let account = find_account_mut(root, name)?;

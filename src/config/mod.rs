@@ -320,6 +320,8 @@ pub struct RoleBlacklistConfig {
     pub star_rail: Vec<String>,
     #[serde(default)]
     pub zenless_zone_zero: Vec<String>,
+    #[serde(default)]
+    pub planet: Vec<String>,
 }
 
 impl RoleBlacklistConfig {
@@ -331,6 +333,7 @@ impl RoleBlacklistConfig {
             Game::TearsOfThemis => &self.tears_of_themis,
             Game::StarRail => &self.star_rail,
             Game::ZenlessZoneZero => &self.zenless_zone_zero,
+            Game::Planet => &self.planet,
         }
     }
 }
@@ -494,6 +497,7 @@ pub enum Game {
     TearsOfThemis,
     StarRail,
     ZenlessZoneZero,
+    Planet,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1160,6 +1164,7 @@ fn validate_checkin_regions(account: &AccountConfig, path: &str, errors: &mut Ve
             "zenless_zone_zero",
             &account.china_checkin.role_blacklist.zenless_zone_zero,
         ),
+        ("planet", &account.china_checkin.role_blacklist.planet),
     ] {
         let mut seen = HashSet::new();
         for uid in values {
@@ -1713,6 +1718,7 @@ fn collect_unknown_field_warnings(value: &Value) -> Vec<String> {
                                 "tears_of_themis",
                                 "star_rail",
                                 "zenless_zone_zero",
+                                "planet",
                             ],
                             &mut warnings,
                         );

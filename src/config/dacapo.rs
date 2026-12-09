@@ -298,6 +298,7 @@ fn build_china_games(access: &Access<'_>) -> Result<Vec<Game>, DacapoError> {
             ("未定事件簿签到", Game::TearsOfThemis, false),
             ("星穹铁道签到", Game::StarRail, false),
             ("绝区零签到", Game::ZenlessZoneZero, false),
+            ("星布谷地签到", Game::Planet, false),
         ],
     )
 }
@@ -312,6 +313,7 @@ fn build_hoyolab_games(access: &Access<'_>) -> Result<Vec<Game>, DacapoError> {
             ("国际服未定事件簿签到", Game::TearsOfThemis, false),
             ("国际服星穹铁道签到", Game::StarRail, false),
             ("国际服绝区零签到", Game::ZenlessZoneZero, false),
+            ("国际服星布谷地签到", Game::Planet, false),
         ],
     )
 }

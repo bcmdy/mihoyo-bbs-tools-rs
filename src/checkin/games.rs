@@ -10,6 +10,7 @@ pub enum HoyolabGame {
     Honkai3rd,
     TearsOfThemis,
     ZenlessZoneZero,
+    Planet,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,12 +24,13 @@ pub struct HoyolabGameSpec {
 }
 
 impl HoyolabGame {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Genshin,
         Self::StarRail,
         Self::Honkai3rd,
         Self::TearsOfThemis,
         Self::ZenlessZoneZero,
+        Self::Planet,
     ];
 
     pub const fn spec(self) -> HoyolabGameSpec {
@@ -73,6 +75,14 @@ impl HoyolabGame {
                 event_base: "https://sg-act-nap-api.hoyolab.com/event/luna/zzz/os",
                 sign_game: Some("zzz"),
             },
+            Self::Planet => HoyolabGameSpec {
+                game: self,
+                config_name: "planet",
+                display_name: "星布谷地",
+                act_id: "e202611201450041",
+                event_base: "https://sg-act-public-api.hoyolab.com/event/luna/hyg/os",
+                sign_game: Some("hyg"),
+            },
         }
     }
 }
@@ -93,6 +103,7 @@ impl FromStr for HoyolabGame {
             "honkai3rd" | "honkai3" => Ok(Self::Honkai3rd),
             "tears_of_themis" => Ok(Self::TearsOfThemis),
             "zenless_zone_zero" | "zzz" => Ok(Self::ZenlessZoneZero),
+            "planet" | "hyg" => Ok(Self::Planet),
             _ => Err(format!("不支持的 HoYoLAB 游戏：{value}")),
         }
     }
@@ -106,6 +117,7 @@ pub enum ChinaGame {
     Genshin,
     StarRail,
     ZenlessZoneZero,
+    Planet,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,13 +138,14 @@ pub struct GameSpec {
 }
 
 impl ChinaGame {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Honkai2,
         Self::Honkai3rd,
         Self::TearsOfThemis,
         Self::Genshin,
         Self::StarRail,
         Self::ZenlessZoneZero,
+        Self::Planet,
     ];
 
     pub const fn spec(self) -> GameSpec {
@@ -207,6 +220,21 @@ impl ChinaGame {
                 referer: "https://act.mihoyo.com/",
                 sign_game: Some("zzz"),
             },
+            Self::Planet => GameSpec {
+                game: self,
+                config_name: "planet",
+                display_name: "星布谷地",
+                player_name: "种星人",
+                game_biz: "hyg_cn",
+                act_id: "e202611241658231",
+                api_base: TAKUMI_BASE,
+                rewards_path: "/event/luna/hyg/home",
+                info_path: "/event/luna/hyg/info",
+                sign_path: "/event/luna/hyg/sign",
+                origin: "https://act.mihoyo.com",
+                referer: "https://act.mihoyo.com/",
+                sign_game: Some("hyg"),
+            },
         }
     }
 }
@@ -257,6 +285,7 @@ impl FromStr for ChinaGame {
             "genshin" | "hk4e_cn" => Ok(Self::Genshin),
             "star_rail" | "honkai_sr" | "honkaisr" | "hkrpg_cn" => Ok(Self::StarRail),
             "zenless_zone_zero" | "zzz" | "nap_cn" => Ok(Self::ZenlessZoneZero),
+            "planet" | "hyg_cn" => Ok(Self::Planet),
             _ => Err(format!("不支持的国服游戏：{value}")),
         }
     }
@@ -291,6 +320,38 @@ mod tests {
         assert_eq!(spec.api_base, ZZZ_BASE);
         assert_eq!(spec.info_path, "/event/luna/zzz/info");
         assert_eq!(spec.sign_game, Some("zzz"));
+    }
+
+    /// 星布谷地国内使用通用 takumi 基址，但路径带独立的 hyg 段，
+    /// 且 game_biz 为 hyg_cn（不是绝区零的 nap_cn），身份名为「种星人」。
+    #[test]
+    fn planet_uses_hyg_paths_and_correct_identity() {
+        let spec = ChinaGame::Planet.spec();
+        assert_eq!(spec.api_base, TAKUMI_BASE);
+        assert_eq!(spec.rewards_path, "/event/luna/hyg/home");
+        assert_eq!(spec.info_path, "/event/luna/hyg/info");
+        assert_eq!(spec.sign_path, "/event/luna/hyg/sign");
+        assert_eq!(spec.game_biz, "hyg_cn");
+        assert_eq!(spec.act_id, "e202611241658231");
+        assert_eq!(spec.sign_game, Some("hyg"));
+        assert_eq!(spec.origin, "https://act.mihoyo.com");
+        assert_eq!(spec.referer, "https://act.mihoyo.com/");
+        assert_eq!(spec.display_name, "星布谷地");
+        // 上游曾误写为「探险家」，最终值为「种星人」。
+        assert_eq!(spec.player_name, "种星人");
+    }
+
+    /// 星布谷地国际服使用独立事件基址与活动 ID。
+    #[test]
+    fn planet_hoyolab_spec_is_independent() {
+        let spec = HoyolabGame::Planet.spec();
+        assert_eq!(spec.act_id, "e202611201450041");
+        assert_eq!(
+            spec.event_base,
+            "https://sg-act-public-api.hoyolab.com/event/luna/hyg/os"
+        );
+        assert_eq!(spec.sign_game, Some("hyg"));
+        assert_eq!(spec.display_name, "星布谷地");
     }
 
     #[test]

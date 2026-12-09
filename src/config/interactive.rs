@@ -1061,6 +1061,7 @@ fn games_for(path: &Path, name: &str) -> Result<(), ConfigError> {
             super::Game::TearsOfThemis => 4,
             super::Game::StarRail => 5,
             super::Game::ZenlessZoneZero => 6,
+            super::Game::Planet => 7,
         })
         .collect::<Vec<_>>();
     let Some(selected) = toggle_menu(
@@ -1072,6 +1073,7 @@ fn games_for(path: &Path, name: &str) -> Result<(), ConfigError> {
             "未定事件簿",
             "星穹铁道",
             "绝区零",
+            "星布谷地",
         ],
         &current,
     )?

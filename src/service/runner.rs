@@ -370,6 +370,7 @@ fn config_game_to_china(game: &Game) -> Option<ChinaGame> {
         Game::TearsOfThemis => Some(ChinaGame::TearsOfThemis),
         Game::StarRail => Some(ChinaGame::StarRail),
         Game::ZenlessZoneZero => Some(ChinaGame::ZenlessZoneZero),
+        Game::Planet => Some(ChinaGame::Planet),
     }
 }
 
@@ -381,6 +382,7 @@ fn config_game_to_hoyolab(game: &Game) -> Option<HoyolabGame> {
         Game::TearsOfThemis => Some(HoyolabGame::TearsOfThemis),
         Game::StarRail => Some(HoyolabGame::StarRail),
         Game::ZenlessZoneZero => Some(HoyolabGame::ZenlessZoneZero),
+        Game::Planet => Some(HoyolabGame::Planet),
     }
 }
 
