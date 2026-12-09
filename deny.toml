@@ -17,26 +17,18 @@ yanked = "warn"
 # 未使用配置项只告警，避免依赖升级后遗留过期条目直接失败。
 unused-ignored-advisory = "warn"
 ignore = [
-    # 2026-11-26 本地对锁定依赖执行 cargo deny check advisories 的实测结果。
-    # 下列公告均来自间接依赖，修复需要独立升级 PR（会同步更新 Cargo.lock），
-    # 此处仅作为可追踪例外登记，到期（2027-06-30）后必须重新评估。
-    { id = "RUSTSEC-2026-0009", reason = "time 0.3.45 拒绝服务；需升级 time，未在本工作流范围内改动依赖", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0258", reason = "h2 空 DATA 帧无界缓冲；需升级 h2/hyper 链路", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0285", reason = "rustls TLS1.3 握手边界校验；需升级 rustls", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0346", reason = "rustls Debug 泄漏会话密钥；需升级 rustls", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0348", reason = "rustls Brotli 证书解压分配；需升级 rustls", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0349", reason = "rustls ServerHello 降级；需升级 rustls", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0381", reason = "webpki-roots 含不受信中间证书；需升级 webpki-roots", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 证书校验；需升级 rustls-webpki", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0383", reason = "webpki-root-certs 含不受信中间证书；需升级 webpki-root-certs", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0386", reason = "tokio AsyncFd I/O 安全性（unsound）；需升级 tokio，当前仅用于 Unix 侧 API", expiry = "2027-06-30" },
+    # 2026-12-09 复核：锁定依赖完成一轮升级（time 0.3.55、h2 0.4.21、rustls 0.23.46、
+    # tokio 1.54.1、url 2.5.9、serde_json 1.0.157）后，原先登记的 11 条公告已不再匹配
+    # 任何锁定版本，对应例外随之移除。若旧依赖回流，cargo-deny 会重新报告。
+    #
+    # 仍生效的例外：lettre 固定为 =0.11.22（Cargo.toml 显式锁定），以下公告须待
+    # 上游发布修复版本并升级该依赖后才能解除。到期（2027-06-30）后必须重新评估。
     { id = "RUSTSEC-2026-0560", reason = "lettre STARTTLS 响应注入；需升级 lettre（Cargo.toml 固定 =0.11.22）", expiry = "2027-06-30" },
     { id = "RUSTSEC-2026-0561", reason = "lettre SMTP 命令注入（CRLF 点填充）；需升级 lettre", expiry = "2027-06-30" },
     { id = "RUSTSEC-2026-0562", reason = "lettre EHLO 空行 panic；需升级 lettre", expiry = "2027-06-30" },
     { id = "RUSTSEC-2026-0563", reason = "lettre 引号本地部分投递错误；需升级 lettre", expiry = "2027-06-30" },
     { id = "RUSTSEC-2026-0564", reason = "lettre 显示名含 CR/LF panic；需升级 lettre", expiry = "2027-06-30" },
     { id = "RUSTSEC-2026-0565", reason = "lettre SMTP 应答无界缓冲；需升级 lettre", expiry = "2027-06-30" },
-    { id = "RUSTSEC-2026-0592", reason = "url Url::origin 嵌套 blob 栈溢出；需升级 url", expiry = "2027-06-30" },
 ]
 
 [licenses]
