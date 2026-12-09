@@ -449,6 +449,7 @@ fn account_china_checkin(path: &Path) -> Result<(), ConfigError> {
             "绝区零 UID 黑名单",
             &current.role_blacklist.zenless_zone_zero,
         )?,
+        planet: prompt_list_keep("星布谷地 UID 黑名单", &current.role_blacklist.planet)?,
     };
     set_account_china_checkin(path, &name, &user_agent, &role_blacklist)
 }

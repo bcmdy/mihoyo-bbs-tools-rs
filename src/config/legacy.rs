@@ -292,6 +292,8 @@ fn migrate_role_blacklist(
         tears_of_themis: legacy_blacklist(region, "tears_of_themis", warnings),
         star_rail: legacy_blacklist(region, "honkai_sr", warnings),
         zenless_zone_zero: legacy_blacklist(region, "zzz", warnings),
+        // 旧版 Python 配置无星布谷地，迁移时取空列表。
+        planet: legacy_blacklist(region, "planet", warnings),
     }
 }
 

@@ -359,6 +359,10 @@ fn build_china_blacklist(access: &Access<'_>) -> Result<RoleBlacklistConfig, Dac
             &["日常", "米游社", "国服游戏", "绝区零黑名单"],
             "国服游戏.绝区零黑名单",
         )?,
+        planet: access.csv(
+            &["日常", "米游社", "国服游戏", "星布谷地黑名单"],
+            "国服游戏.星布谷地黑名单",
+        )?,
     })
 }
 
